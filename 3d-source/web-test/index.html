@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Synapse '27 — 3D asset test</title>
+<style>
+  html,body{margin:0;background:#f6c79a;font-family:system-ui,sans-serif}
+  #scroll{height:900vh}
+  canvas{position:fixed;inset:0;width:100vw;height:100vh;display:block}
+  #hud{position:fixed;left:8px;top:8px;z-index:5;background:rgba(35,22,13,.78);color:#fff3dc;
+       font:12px/1.45 ui-monospace,Consolas,monospace;padding:8px 10px;border-radius:8px;white-space:pre;pointer-events:none}
+  #stop{position:fixed;right:12px;bottom:12px;z-index:5;background:rgba(248,237,211,.92);color:#23160d;
+        border:1px solid #d4a847;border-radius:10px;padding:8px 12px;font:600 14px system-ui}
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="scroll"></div>
+<div id="hud">loading…</div>
+<div id="stop">Set Sail</div>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+
+const Q = new URLSearchParams(location.search);
+const LOW = Q.has('low') || matchMedia('(max-width: 768px)').matches;   // phone profile
+const BASE = '../assets/';
+const hud = document.getElementById('hud'), stopEl = document.getElementById('stop');
+const t0 = performance.now();
+const log = [];
+
+// ---------- renderer ----------
+const renderer = new THREE.WebGLRenderer({ antialias: !LOW, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, LOW ? 1.25 : 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.AgXToneMapping;
+renderer.toneMappingExposure = 1.15;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+renderer.info.autoReset = false;
+
+const scene = new THREE.Scene();
+window.__scene = scene;
+const camera = new THREE.PerspectiveCamera(LOW ? 55 : 45, innerWidth / innerHeight, 0.5, 4000);
+
+// ---------- layout ----------
+const layout = await (await fetch(BASE + 'scene_layout.json')).json();
+const route = layout.route_threejs_xyz_every_10m.map(p => new THREE.Vector3(...p));
+const sunDir = new THREE.Vector3(...layout.sun_direction_threejs).normalize();
+
+// ---------- sky + fog + lights ----------
+// cheap gradient sky in the brief's palette (one sphere, no scattering math)
+const skyMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, fog: false,
+  uniforms: { uSun: { value: sunDir }, cH: { value: new THREE.Color('#fbd9ae') }, cM: { value: new THREE.Color('#f7c08f') },
+    cU: { value: new THREE.Color('#c98aa0') }, cT: { value: new THREE.Color('#8e5470') }, cG: { value: new THREE.Color('#f4a44a') } },
+  vertexShader: `varying vec3 vD; void main(){ vD = normalize(position); vec4 p = projectionMatrix*modelViewMatrix*vec4(position,1.); gl_Position = p.xyww; }`,
+  fragmentShader: `uniform vec3 uSun,cH,cM,cU,cT,cG; varying vec3 vD;
+    void main(){ float h = max(vD.y,0.);
+      vec3 c = mix(cH, cM, smoothstep(0.0,0.12,h)); c = mix(c, cU, smoothstep(0.12,0.45,h)); c = mix(c, cT, smoothstep(0.45,1.0,h));
+      float s = max(dot(normalize(vD), uSun), 0.);
+      c += cG*pow(s,12.)*0.55 + vec3(1.,.85,.6)*pow(s,900.)*6.;
+      gl_FragColor = vec4(c,1.);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`
+});
+const sky = new THREE.Mesh(new THREE.SphereGeometry(3000, 24, 12), skyMat); sky.frustumCulled = false;
+scene.add(sky);
+const fogCol = new THREE.Color('#f6cfa4');
+scene.fog = new THREE.Fog(fogCol, 220, 1100);
+
+const sun = new THREE.DirectionalLight(new THREE.Color(...layout.sun_color_linear), 2.9);
+sun.position.copy(sunDir).multiplyScalar(100);
+scene.add(sun, sun.target);
+scene.add(new THREE.HemisphereLight(0xffd9b8, 0x6f8f8a, 1.6));
+// soft warm fill from behind the camera so sterns/cliffs facing away from the low sun aren't muddy
+const fill = new THREE.DirectionalLight(0xffc9a0, 0.9); fill.position.set(-sunDir.x, 0.6, -sunDir.z).multiplyScalar(100); scene.add(fill);
+
+// ---------- lightweight sea shader (no textures) ----------
+const seaMat = new THREE.ShaderMaterial({
+  fog: true,
+  uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, {
+    uTime: { value: 0 }, uSun: { value: sunDir }, uCam: { value: new THREE.Vector3() },
+    uDeep: { value: new THREE.Color('#163e4a') }, uMid: { value: new THREE.Color('#24606e') },
+    uSky: { value: new THREE.Color('#f7c08f') }, uSunCol: { value: new THREE.Color('#ffd9a0') }
+  }]),
+  vertexShader: `
+    #include <fog_pars_vertex>
+    varying vec3 vW;
+    void main(){ vec4 w = modelMatrix*vec4(position,1.); vW=w.xyz;
+      vec4 mvPosition = viewMatrix*w; gl_Position = projectionMatrix*mvPosition;
+      #include <fog_vertex>
+    }`,
+  fragmentShader: `
+    #include <fog_pars_fragment>
+    uniform float uTime; uniform vec3 uSun,uCam,uDeep,uMid,uSky,uSunCol; varying vec3 vW;
+    vec2 g(vec2 p,float k,vec2 d,float s){ float ph=dot(p,d)*k+uTime*s; return d*cos(ph)*k; }
+    void main(){
+      vec2 p=vW.xz; vec2 s=vec2(0.);
+      s+=g(p,.09,normalize(vec2(1.,.3)),1.1)*.35; s+=g(p,.21,normalize(vec2(-.4,1.)),1.7)*.18;
+      s+=g(p,.53,normalize(vec2(.7,-.6)),2.6)*.07; s+=g(p,1.3,normalize(vec2(-.9,-.2)),3.9)*.025;
+      vec3 n=normalize(vec3(-s.x,1.,-s.y));
+      vec3 v=normalize(uCam-vW);
+      float fr=pow(1.-max(dot(n,v),0.),4.);
+      vec3 col=mix(uDeep,uMid,.55+.45*n.y*0.);
+      col=mix(col,uSky,fr*.75);
+      vec3 h=normalize(uSun+v); float sp=pow(max(dot(n,h),0.),260.)*6.;
+      col+=uSunCol*sp;
+      gl_FragColor=vec4(col,1.);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+      #include <fog_fragment>
+    }`
+});
+const sea = new THREE.Mesh(new THREE.PlaneGeometry(6000, 6000).rotateX(-Math.PI / 2), seaMat);
+scene.add(sea);
+
+// ---------- loading ----------
+const draco = new DRACOLoader().setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
+const loader = new GLTFLoader().setDRACOLoader(draco);
+const sizes = {};
+async function load(name) {
+  const t = performance.now();
+  const res = await fetch(BASE + 'models/' + name, { cache: 'no-store' }); const buf = await res.arrayBuffer();
+  sizes[name] = buf.byteLength;
+  const gltf = await loader.parseAsync(buf, BASE + 'models/');
+  log.push(`${name.padEnd(22)} ${(buf.byteLength / 1024).toFixed(0).padStart(4)} KB ${(performance.now() - t).toFixed(0).padStart(5)} ms`);
+  return gltf.scene;
+}
+
+// sail / flag wind: per-sail UV in TEXCOORD_1 (uv1). Weight = sin(pi*u)*(1-v)
+const windUniforms = { uTime: { value: 0 } };
+function addWind(mesh, amp) {
+  const g = mesh.geometry;
+  if (!g.attributes.uv1) return false;
+  g.setAttribute('windUV', g.attributes.uv1);
+  const m = mesh.material.clone(); mesh.material = m;
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.uTime = windUniforms.uTime;
+    sh.vertexShader = 'attribute vec2 windUV;\nuniform float uTime;\n' + sh.vertexShader.replace('#include <begin_vertex>',
+      `#include <begin_vertex>
+       float wgt = sin(3.14159*windUV.x) * (1.0 - windUV.y);
+       float wv = sin(uTime*1.7 + position.y*0.35 + position.x*0.2)*0.6 + sin(uTime*2.9 + position.y*0.9)*0.25;
+       transformed.z -= wgt * ${amp.toFixed(2)} * (0.75 + 0.25*wv);
+       transformed.x += wgt * ${(amp * 0.25).toFixed(2)} * wv;`);
+  };
+  return true;
+}
+
+const ship = await load('hero_galleon.glb');
+let winded = 0;
+ship.traverse(o => { if (o.isMesh && /sail|flag/.test(o.name)) winded += addWind(o, /flag/.test(o.name) ? 0.6 : 0.5) ? 1 : 0; });
+const shipRig = new THREE.Group(); shipRig.add(ship); scene.add(shipRig);
+
+const sloopSrc = await load('escort_sloop.glb');
+sloopSrc.traverse(o => { if (o.isMesh && /sail/.test(o.name)) addWind(o, 0.35); });
+const sloops = [sloopSrc, sloopSrc.clone()];
+const sloopOffsets = [new THREE.Vector3(-26, 0, -60), new THREE.Vector3(30, 0, -95)]; // ship-local (+x right, -z ahead)
+sloops.forEach(s => scene.add(s));
+
+// islands: lazy-load as the ship approaches (route t - 0.14)
+const islands = Object.entries(layout.islands).map(([k, v]) => ({ key: k, file: k + '.glb', pos: new THREE.Vector3(...v.threejs_pos), t: v.route_t_closest, obj: null, loading: false }));
+async function maybeLoadIslands(t) {
+  for (const isl of islands) {
+    if (!isl.loading && t > isl.t - (Q.has('all') ? 1 : 0.16)) {
+      isl.loading = true;
+      isl.obj = await load(isl.file);
+      isl.obj.position.copy(isl.pos); scene.add(isl.obj);
+    }
+  }
+}
+
+// ---------- scroll voyage ----------
+const totalLen = route.length - 1;
+function routeAt(t) {
+  const f = THREE.MathUtils.clamp(t, 0, 1) * totalLen; const i = Math.min(Math.floor(f), totalLen - 1); const a = f - i;
+  const p = route[i].clone().lerp(route[i + 1], a);
+  const d = route[Math.min(i + 2, totalLen)].clone().sub(route[Math.max(i - 1, 0)]).normalize();
+  return { p, d };
+}
+const names = ['Set Sail', 'Island I · The Origin', 'Island II · The Trials', 'Island III · The Lighthouse', 'Island IV · Allies', 'Horizon'];
+let target = 0, cur = 0;
+const scrollMax = () => document.documentElement.scrollHeight - innerHeight;
+addEventListener('scroll', () => { target = scrollY / scrollMax(); });
+if (Q.has('t')) { target = cur = parseFloat(Q.get('t')); }
+
+const camPos = new THREE.Vector3(), camLook = new THREE.Vector3(), tmp = new THREE.Vector3();
+const clock = new THREE.Clock();
+let frames = 0, fpsT = 0, fps = 0, firstFrame = 0;
+window.__stats = {};
+
+function frame() {
+  const dt = Math.min(clock.getDelta(), 0.1), time = clock.elapsedTime;
+  cur += (target - cur) * (1 - Math.exp(-dt * 3));
+  const t = Q.has('t') ? target : cur;
+  maybeLoadIslands(t);
+
+  const { p, d } = routeAt(t);
+  shipRig.position.copy(p);
+  shipRig.rotation.set(0, Math.atan2(-d.x, -d.z), 0);
+  ship.position.y = Math.sin(time * 0.9) * 0.25;
+  ship.rotation.z = Math.sin(time * 0.7) * 0.025;
+  ship.rotation.x = Math.sin(time * 0.55 + 1) * 0.012;
+
+  sloops.forEach((s, i) => {
+    tmp.copy(sloopOffsets[i]).applyAxisAngle(THREE.Object3D.DEFAULT_UP, shipRig.rotation.y);
+    s.position.copy(p).add(tmp); s.position.y = Math.sin(time * 1.1 + i) * 0.2;
+    s.rotation.set(Math.sin(time * 0.8 + i) * 0.015, shipRig.rotation.y, Math.sin(time * 0.9 + i * 2) * 0.03);
+  });
+
+  // chase camera: behind + side, easing toward a more side-on angle near islands
+  let near = 0; for (const isl of islands) near = Math.max(near, 1 - Math.min(Math.abs(t - isl.t) / 0.07, 1));
+  near = near * near * (3 - 2 * near);
+  const off = { behind: 58, side: 16, up: 14 };
+  let nearKey = null, nk = 1e9; for (const isl of islands) { const dd = Math.abs(t - isl.t); if (dd < nk) { nk = dd; nearKey = isl.key; } }
+  const arch = nearKey === 'island2_trials';            // sailing through the arch: stay behind & high, never swing wide into the rock
+  const portrait = THREE.MathUtils.clamp(1.25 / camera.aspect, 1, 2.1);   // narrow screens: pull the camera back so ship + island both fit
+  const side = THREE.MathUtils.lerp(off.side, arch ? 6 : 46, near) * portrait, behind = THREE.MathUtils.lerp(off.behind, arch ? 72 : 30, near) * portrait;
+  off.up = THREE.MathUtils.lerp(off.up, arch ? 20 : 14, near);
+  const right = new THREE.Vector3(-d.z, 0, d.x);
+  const islandSide = (() => { let best = null, bd = 1e9; for (const isl of islands) { const dd = Math.abs(t - isl.t); if (dd < bd) { bd = dd; best = isl; } } return best ? Math.sign(tmp.copy(best.pos).sub(p).dot(right)) || 1 : 1; })();
+  const desired = p.clone().addScaledVector(d, -behind).addScaledVector(right, -islandSide * side).add(new THREE.Vector3(0, off.up, 0));
+  camPos.lerp(desired, 1 - Math.exp(-dt * 2.5)); if (firstFrame === 0 || Q.has('t')) camPos.copy(desired);
+  camLook.copy(p).addScaledVector(d, 45).add(new THREE.Vector3(0, 12, 0));
+  let nearest = null, nd = 1e9; for (const isl of islands) { const dd = Math.abs(t - isl.t); if (dd < nd) { nd = dd; nearest = isl; } }
+  if (nearest && !arch) camLook.lerp(tmp.copy(nearest.pos).add(new THREE.Vector3(0, 14, 0)), near * 0.55);
+  // hide anything beyond the fog: it would be invisible but still cost draw calls
+  for (const isl of islands) if (isl.obj) isl.obj.visible = isl.obj.position.distanceTo(camera.position) < scene.fog.far + 120;
+  // finale: pull back + up, look down the sun path so the ship sails into the sun
+  const fin = THREE.MathUtils.smoothstep(t, 0.84, 0.97);
+  if (fin > 0) {
+    const sunFlat = tmp.set(sunDir.x, 0, sunDir.z).normalize();
+    const finPos = p.clone().addScaledVector(sunFlat, -95).add(new THREE.Vector3(0, 30, 0));
+    camPos.lerp(finPos, fin * (Q.has('t') ? 1 : 1 - Math.exp(-dt * 2)));
+    camLook.lerp(p.clone().addScaledVector(sunFlat, 260).add(new THREE.Vector3(0, 18, 0)), fin);
+  }
+  camera.position.copy(camPos); camera.lookAt(camLook);
+
+  seaMat.uniforms.uTime.value = time; seaMat.uniforms.uCam.value.copy(camera.position);
+  sea.position.set(camera.position.x, 0, camera.position.z);
+  sky.position.copy(camera.position);
+  windUniforms.uTime.value = time;
+
+  const stop = Math.min(5, Math.round(t / 0.19)); stopEl.textContent = names[Math.min(stop, 5)];
+
+  renderer.info.reset();
+  renderer.render(scene, camera);
+  if (!firstFrame) { firstFrame = performance.now() - t0; }
+
+  frames++; fpsT += dt;
+  if (fpsT > 0.5) { fps = frames / fpsT; frames = 0; fpsT = 0; }
+  const ri = renderer.info.render;
+  window.__stats = { fps: +fps.toFixed(1), calls: ri.calls, tris: ri.triangles, t: +t.toFixed(3), low: LOW, dpr: renderer.getPixelRatio(), loadedIslands: islands.filter(i => i.obj).map(i => i.key), winded, firstFrameMs: Math.round(firstFrame), log };
+  hud.textContent =
+    `profile ${LOW ? 'LOW (phone)' : 'desktop'}  dpr ${renderer.getPixelRatio().toFixed(2)}\n` +
+    `fps ${fps.toFixed(0)}   draw calls ${ri.calls}   tris ${(ri.triangles / 1000).toFixed(1)}k\n` +
+    `scroll t ${t.toFixed(3)}   first frame ${firstFrame.toFixed(0)} ms\n` + log.join('\n');
+  requestAnimationFrame(frame);
+}
+// forced-render benchmark (independent of rAF throttling): ms per frame incl. GPU (gl.finish)
+window.bench = (n = 120) => {
+  const gl = renderer.getContext(); gl.finish();
+  const s = performance.now();
+  for (let i = 0; i < n; i++) { renderer.info.reset(); renderer.render(scene, camera); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); }
+  const ms = (performance.now() - s) / n;
+  return { msPerFrame: +ms.toFixed(2), calls: renderer.info.render.calls, tris: renderer.info.render.triangles, px: renderer.domElement.width + 'x' + renderer.domElement.height };
+};
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

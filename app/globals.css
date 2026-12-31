@@ -1,0 +1,16 @@
+@import "tailwindcss";
+@import "lenis/dist/lenis.css";
+
+html, body { margin: 0; background: #fbddb0; }
+
+/* WebGL canvas sits behind everything */
+.webgl { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
+
+/* Scroll track: its height is the length of the voyage */
+.voyage { position: relative; height: 900vh; }
+
+/* ?debug HUD */
+.hud {
+  position: fixed; z-index: 10; left: 8px; top: 8px; margin: 0; padding: 8px 10px; border-radius: 8px;
+  background: rgba(35, 22, 13, .8); color: #fff3dc; font: 12px/1.45 ui-monospace, Consolas, monospace; pointer-events: none;
+}
