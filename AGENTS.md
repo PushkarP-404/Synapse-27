@@ -114,6 +114,12 @@ Do not create another Lenis instance: the engine owns it.
 
 Debug flags, which can be combined: `?debug` (HUD and `bench()`), `?t=0.38` (pin a stop), `?low` (phone profile), `?all` (load every island).
 
+## Backend
+
+- **Payment gateway: do not work on this.** No gateway accounts, SDKs, keys, checkout, webhooks or refunds. It will be handled later. Until then, save paid registrations and stays with the correct amount and the status "payment pending". If a task seems to need a gateway, stop and ask.
+- **The database is Neon (Postgres), and one person on the team owns it (Person 1).** Only server code may connect to it, never the browser. Propose schema changes as migration files in a pull request. Do not run them on the live database; Person 1 does that.
+- Work on your own Neon branch. Keep connection strings in environment variables: this repo is public.
+
 ## Performance
 
 The site must run on low-end phones.

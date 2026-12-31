@@ -109,7 +109,7 @@ Synapse_2027/
     voyage.ts           route sampling, ship + escorts, island lazy-loading and fog culling
     chaseCamera.ts      camera behaviour per stop (open sea / island / arch / finale)
   types/scene.ts        shape of scene_layout.json
-  hooks/ utils/ styles/ empty for now, same roles as in '26
+  hooks/ styles/       empty for now, same roles as in '26
   public/               fonts/, images_*/ (models/ and scene_layout.json are generated)
   scripts/sync-assets.mjs   copies 3d-source/assets into public/ before dev/build
   3d-source/            .blend, assets/ (GLB, textures, layout), previews/, web-test/
